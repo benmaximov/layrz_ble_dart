@@ -89,6 +89,11 @@ class LayrzBle {
   Future<int?> setMtu({required int newMtu}) =>
       LayrzBlePlatform.instance.setMtu(newMtu: newMtu);
 
+  /// [requestHighPriority] asks for a short connection interval, which speeds
+  /// up bulk transfers such as OTA. Android only; elsewhere returns `false`.
+  Future<bool> requestHighPriority() =>
+      LayrzBlePlatform.instance.requestHighPriority();
+
   /// [connect] connects to a BLE device.
   Future<bool?> connect({required String macAddress}) =>
       LayrzBlePlatform.instance.connect(macAddress: macAddress);

@@ -426,7 +426,24 @@ class LayrzBlePluginLinux extends LayrzBlePlatform {
       return -1;
     }
 
-    await characteristic.writeValue(payload);
+    // Without a type BlueZ picks a Write Request whenever the characteristic
+    // allows it, so no-response writes have to ask for a Write Command.
+    try {
+      await characteristic
+          .writeValue(
+            payload,
+            type: withResponse
+                ? BlueZGattCharacteristicWriteType.request
+                : BlueZGattCharacteristicWriteType.command,
+          )
+          .timeout(timeout);
+    } on TimeoutException {
+      log("Write timed out: $characteristicUuid");
+      return -2;
+    } catch (e) {
+      log("Write failed: $e");
+      return -1;
+    }
     return 0;
   }
 

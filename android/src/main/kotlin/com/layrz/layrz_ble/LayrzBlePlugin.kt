@@ -27,6 +27,7 @@ import android.bluetooth.BluetoothStatusCodes
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import androidx.core.app.ActivityCompat
 import androidx.core.app.ActivityCompat.startActivityForResult
 import androidx.core.util.keyIterator
@@ -632,6 +633,8 @@ class LayrzBlePlugin : FlutterPlugin, MethodCallHandler, ActivityAware,
     companion object {
         private const val TAG = "LayrzBlePlugin/Android"
         private const val REQUEST_ENABLE_BT = 20040831
+        /* How long a write the stack rejects as busy is retried. */
+        private const val WRITE_BUSY_RETRY_MS = 2000L
         val CCD_CHARACTERISTIC: UUID = UUID.fromString("00002902-0000-1000-8000-00805f9b34fb")
     }
 
@@ -714,6 +717,7 @@ class LayrzBlePlugin : FlutterPlugin, MethodCallHandler, ActivityAware,
             "disconnect" -> disconnect(result = result)
             "discoverServices" -> discoverServices(result = result)
             "setMtu" -> setMtu(call = call, result = result)
+            "requestConnectionPriority" -> requestConnectionPriority(call = call, result = result)
             "writeCharacteristic" -> writeCharacteristic(call = call, result = result)
             "readCharacteristic" -> readCharacteristic(call = call, result = result)
             "startNotify" -> startNotify(call = call, result = result)
@@ -1076,6 +1080,36 @@ class LayrzBlePlugin : FlutterPlugin, MethodCallHandler, ActivityAware,
         }
     }
 
+    /* Requests a connection priority (0 = balanced, 1 = high, 2 = low power).
+     * High priority shortens the connection interval (~7.5-15 ms), which is
+     * what makes bulk transfers such as OTA fast. Android reports no callback,
+     * so the operation completes as soon as the request is submitted. */
+    @SuppressLint("MissingPermission")
+    private fun requestConnectionPriority(call: MethodCall, result: Result) {
+        val priority = when (call.arguments as Int?) {
+            1 -> BluetoothGatt.CONNECTION_PRIORITY_HIGH
+            2 -> BluetoothGatt.CONNECTION_PRIORITY_LOW_POWER
+            else -> BluetoothGatt.CONNECTION_PRIORITY_BALANCED
+        }
+
+        if (gatt == null) {
+            Log.d(TAG, "No device connected")
+            result.success(false)
+            return
+        }
+
+        gattQueue.enqueue("requestConnectionPriority($priority)") { completion ->
+            val ok = try {
+                gatt?.requestConnectionPriority(priority) ?: false
+            } catch (e: Exception) {
+                Log.d(TAG, "requestConnectionPriority failed: ${e.message}")
+                false
+            }
+            result.success(ok)
+            completion.done()
+        }
+    }
+
     /* Sends a payload to a BLE device */
     @SuppressLint("MissingPermission")
     private fun writeCharacteristic(call: MethodCall, result: Result) {
@@ -1146,34 +1180,56 @@ class LayrzBlePlugin : FlutterPlugin, MethodCallHandler, ActivityAware,
                 BluetoothGattCharacteristic.WRITE_TYPE_NO_RESPONSE
             }
 
-            val ok: Boolean = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                gatt!!.writeCharacteristic(characteristic.characteristic, payload, type) == BluetoothStatusCodes.SUCCESS
-            } else {
-                characteristic.characteristic.value = payload
-                characteristic.characteristic.writeType = type
-                gatt!!.writeCharacteristic(characteristic.characteristic)
+            fun submit(): Boolean {
+                val g = gatt ?: return false
+                return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    g.writeCharacteristic(characteristic.characteristic, payload, type) == BluetoothStatusCodes.SUCCESS
+                } else {
+                    characteristic.characteristic.value = payload
+                    characteristic.characteristic.writeType = type
+                    g.writeCharacteristic(characteristic.characteristic)
+                }
             }
 
-            if (!ok) {
-                Log.d(TAG, "writeCharacteristic() returned false (GATT rejected)")
+            fun startTimeout() {
+                writeTimeoutJob = CoroutineScope(Dispatchers.Main).launch {
+                    delay(finalTimeoutSeconds * 1000L)
+                    Log.d(TAG, "WRITE_CHARACTERISTIC timed out")
+                    Handler(Looper.getMainLooper()).post {
+                        writeCharacteristicResult?.success(-2)
+                        writeCharacteristicResult = null
+                        channel.invokeMethod("onEvent", "TIMEOUT")
+                        gattCompletion?.done()
+                        gattCompletion = null
+                    }
+                }
+            }
+
+            if (submit()) {
+                startTimeout()
+                return@enqueue
+            }
+
+            // The stack rejects a write while its buffers are full (pre-33:
+            // false, 33+: ERROR_GATT_WRITE_REQUEST_BUSY). That is flow
+            // control, not an error, so retry for a while, as SI Connect does.
+            // The job is held in writeTimeoutJob so a disconnect cancels it.
+            writeTimeoutJob = CoroutineScope(Dispatchers.Main).launch {
+                val deadline = SystemClock.elapsedRealtime() + WRITE_BUSY_RETRY_MS
+                while (SystemClock.elapsedRealtime() < deadline) {
+                    delay(2)
+                    if (gatt == null || writeCharacteristicResult !== result) return@launch
+                    if (submit()) {
+                        startTimeout()
+                        return@launch
+                    }
+                }
+                Log.d(TAG, "writeCharacteristic() rejected for ${WRITE_BUSY_RETRY_MS} ms (GATT busy)")
+                writeTimeoutJob = null
                 writeCharacteristicResult?.success(-1)
                 writeCharacteristicResult = null
                 gattCompletion = null
                 completion.done()
-                return@enqueue
-            }
-            
-            // Timeout
-            writeTimeoutJob = CoroutineScope(Dispatchers.Main).launch {
-                delay(finalTimeoutSeconds * 1000L)                        
-                Log.d(TAG, "WRITE_CHARACTERISTIC timed out")
-                Handler(Looper.getMainLooper()).post {     
-                    writeCharacteristicResult?.success(-2)
-                    writeCharacteristicResult = null
-                    channel.invokeMethod("onEvent", "TIMEOUT")
-                    gattCompletion?.done()
-                    gattCompletion = null
-                }
             }
         }
     }

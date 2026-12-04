@@ -141,6 +141,19 @@ class LayrzBleNative extends LayrzBlePlatform {
       channel.invokeMethod<int>('setMtu', newMtu);
 
   @override
+  Future<bool> requestHighPriority() async {
+    try {
+      return await channel.invokeMethod<bool>(
+            'requestConnectionPriority',
+            1,
+          ) ??
+          false;
+    } on MissingPluginException {
+      return false; // Not implemented on this platform (iOS/macOS/Windows).
+    }
+  }
+
+  @override
   Future<bool?> connect({required String macAddress}) =>
       channel.invokeMethod<bool>('connect', macAddress);
 

@@ -78,6 +78,11 @@ abstract class LayrzBlePlatform extends PlatformInterface {
   Future<int?> setMtu({required int newMtu}) =>
       throw UnimplementedError('setMtu() has not been implemented.');
 
+  /// [requestHighPriority] asks for a short connection interval, which speeds
+  /// up bulk transfers such as OTA. Returns whether the request was accepted;
+  /// platforms that cannot control it return `false`.
+  Future<bool> requestHighPriority() async => false;
+
   /// [connect] connects to a BLE device.
   Future<bool?> connect({
     /// [macAddress] is the MAC address or UUID of the device to connect.
