@@ -1,6 +1,26 @@
 #include "layrz_ble_plugin.h"
 namespace layrz_ble
 {
+  /// writeCharacteristic result codes, as on Android/Linux: 0 = success,
+  /// -1 = other failure, -3 = no link or the link was lost (Dart:
+  /// bleWriteDisconnected).
+  static constexpr int32_t kWriteDisconnected = -3;
+
+  /// Result for a write that failed: -3 if the link is gone, else -1.
+  static int32_t writeFailure(const std::optional<BluetoothLEDevice> &device)
+  {
+    try
+    {
+      if (!device || device->ConnectionStatus() != BluetoothConnectionStatus::Connected)
+        return kWriteDisconnected;
+    }
+    catch (...)
+    {
+      return kWriteDisconnected;
+    }
+    return -1;
+  }
+
   std::unique_ptr<flutter::MethodChannel<flutter::EncodableValue>> LayrzBlePlugin::methodChannel = nullptr;
 
   std::string LayrzBlePlugin::filteredDeviceId = std::string("");
@@ -809,7 +829,7 @@ namespace layrz_ble
     if (connectedDevice == nullptr)
     {
       Log("Not connected to a device");
-      result->Success(flutter::EncodableValue(false));
+      result->Success(flutter::EncodableValue());
       co_return;
     }
 
@@ -817,7 +837,7 @@ namespace layrz_ble
     if (!device)
     {
       Log("Device not found");
-      result->Success(flutter::EncodableValue(false));
+      result->Success(flutter::EncodableValue());
       co_return;
     }
 
@@ -825,12 +845,12 @@ namespace layrz_ble
     if (!gatt)
     {
       Log("Failed to get GATT session");
-      result->Success(flutter::EncodableValue(false));
+      result->Success(flutter::EncodableValue());
       co_return;
     }
 
     auto mtu = gatt.MaxPduSize();
-    result->Success(flutter::EncodableValue(mtu));
+    result->Success(flutter::EncodableValue(static_cast<int32_t>(mtu)));
     co_return;
   } // setMtu
 
@@ -950,7 +970,7 @@ namespace layrz_ble
     if (connectedDevice == nullptr)
     {
       Log("Not connected to a device");
-      result->Success(flutter::EncodableValue(false));
+      result->Success(flutter::EncodableValue(kWriteDisconnected));
       co_return;
     }
 
@@ -958,7 +978,7 @@ namespace layrz_ble
     if (!device)
     {
       Log("Device not found");
-      result->Success(flutter::EncodableValue(false));
+      result->Success(flutter::EncodableValue(kWriteDisconnected));
       co_return;
     }
 
@@ -966,8 +986,9 @@ namespace layrz_ble
     if (connStatus != BluetoothConnectionStatus::Connected)
     {
       Log("Device not connected");
-      disconnect(method_call, std::move(result));
-      result->Success(flutter::EncodableValue(false));
+      // disconnect() would consume (move) result, so report here instead;
+      // onConnectionStatusChanged handles the teardown and the event.
+      result->Success(flutter::EncodableValue(kWriteDisconnected));
       co_return;
     }
 
@@ -978,7 +999,7 @@ namespace layrz_ble
     if (rawServiceUuid == arguments.end())
     {
       Log("Service UUID not provided");
-      result->Success(flutter::EncodableValue(false));
+      result->Success(flutter::EncodableValue(-1));
       co_return;
     }
     // Log("Casting service UUID");
@@ -989,7 +1010,7 @@ namespace layrz_ble
     if (rawCharacteristicUuid == arguments.end())
     {
       Log("Characteristic UUID not provided");
-      result->Success(flutter::EncodableValue(false));
+      result->Success(flutter::EncodableValue(-1));
       co_return;
     }
     // Log("Casting characteristic UUID");
@@ -1000,7 +1021,7 @@ namespace layrz_ble
     if (rawPayload == arguments.end())
     {
       Log("Payload not provided");
-      result->Success(flutter::EncodableValue(false));
+      result->Success(flutter::EncodableValue(-1));
       co_return;
     }
     auto payload = std::get<std::vector<uint8_t>>(rawPayload->second);
@@ -1020,7 +1041,7 @@ namespace layrz_ble
     if (serviceSearch == servicesAndCharacteristics.end())
     {
       Log("Service " + serviceUuid + " not found");
-      result->Success(flutter::EncodableValue(false));
+      result->Success(flutter::EncodableValue(-1));
       co_return;
     }
 
@@ -1031,7 +1052,7 @@ namespace layrz_ble
     if (characteristicsSearch == characteristics.end())
     {
       Log("Characteristic " + characteristicUuid + " not found in service " + serviceUuid);
-      result->Success(flutter::EncodableValue(false));
+      result->Success(flutter::EncodableValue(-1));
       co_return;
     }
 
@@ -1040,7 +1061,7 @@ namespace layrz_ble
     if ((properties & GattCharacteristicProperties::Write) != GattCharacteristicProperties::Write)
     {
       Log("Characteristic does not support writing");
-      result->Success(flutter::EncodableValue(false));
+      result->Success(flutter::EncodableValue(-1));
       co_return;
     }
 
@@ -1052,18 +1073,18 @@ namespace layrz_ble
       if (status != GattCommunicationStatus::Success)
       {
         Log("Failed to write characteristic value");
-        result->Success(flutter::EncodableValue(false));
+        result->Success(flutter::EncodableValue(writeFailure(device)));
         co_return;
       }
 
       Log("Successfully wrote to characteristic " + characteristicUuid + " from service " + serviceUuid);
-      result->Success(flutter::EncodableValue(true));
+      result->Success(flutter::EncodableValue(0));
       co_return;
     }
     catch (...)
     {
       Log("Failed to write characteristic value");
-      result->Success(flutter::EncodableValue(false));
+      result->Success(flutter::EncodableValue(writeFailure(device)));
       co_return;
     }
   } // writeCharacteristic
