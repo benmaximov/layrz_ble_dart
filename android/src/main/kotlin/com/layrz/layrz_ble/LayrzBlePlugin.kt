@@ -298,42 +298,8 @@ class LayrzBlePlugin : FlutterPlugin, MethodCallHandler, ActivityAware,
                     // lastOperation == CONNECT (right after connect, before the
                     // first read) was silently swallowed: no cleanup, no event,
                     // and every subsequent read ran against a dead gatt.
-                    val connectPending = connectResult != null
-                    Log.d(TAG, "GATT link down: newState=$newState status=$status connectPending=$connectPending — full teardown")
-                    gattQueue.clear()
-                    gattCompletion = null
-                    currentNotifications.clear()
-                    servicesAndCharacteristics.clear()
-                    try { gatt.disconnect() } catch (_: Exception) {}
-                    try { gatt.close() } catch (_: Exception) {}
-                    this@LayrzBlePlugin.gatt = null
-                    connectedDevice = null
-                    writeTimeoutJob?.cancel()
-                    writeTimeoutJob = null
-                    Handler(Looper.getMainLooper()).post {
-                        if (connectPending) {
-                            connectResult?.success(false)
-                            connectResult = null
-                        }
-                        // Fail any in-flight GATT operation results so pending
-                        // Dart futures complete immediately instead of hanging
-                        // until their timeout.
-                        if (readCharacteristicResult != null) {
-                            Log.d(TAG, "GATT link down: failing pending read")
-                            readCharacteristicResult?.success(null)
-                            readCharacteristicResult = null
-                        }
-                        if (writeCharacteristicResult != null) {
-                            Log.d(TAG, "GATT link down: failing pending write")
-                            writeCharacteristicResult?.success(-1)
-                            writeCharacteristicResult = null
-                        }
-                        if (setMtuResult != null) {
-                            setMtuResult?.success(null)
-                            setMtuResult = null
-                        }
-                        channel.invokeMethod("onEvent", "DISCONNECTED")
-                    }
+                    Log.d(TAG, "GATT link down: newState=$newState status=$status connectPending=${connectResult != null}")
+                    teardownGatt("link down")
                 }
             }
 
@@ -635,6 +601,9 @@ class LayrzBlePlugin : FlutterPlugin, MethodCallHandler, ActivityAware,
         private const val REQUEST_ENABLE_BT = 20040831
         /* How long a write the stack rejects as busy is retried. */
         private const val WRITE_BUSY_RETRY_MS = 2000L
+        /* writeCharacteristic result when there is no link or it is lost
+         * mid-write (bleWriteDisconnected on the Dart side). */
+        private const val WRITE_DISCONNECTED = -3
         val CCD_CHARACTERISTIC: UUID = UUID.fromString("00002902-0000-1000-8000-00805f9b34fb")
     }
 
@@ -938,13 +907,55 @@ class LayrzBlePlugin : FlutterPlugin, MethodCallHandler, ActivityAware,
             return
         }
 
-        Log.d(TAG, "disconnect: tearing down gatt=${gatt.hashCode()}")
+        // close() unregisters the callback, so onConnectionStateChange never
+        // runs its teardown for a manual disconnect; do it here.
+        teardownGatt("manual disconnect")
+        result.success(true)
+    }
+
+    /* Full teardown of the current connection, for both a lost link and a
+     * manual disconnect. Fails every pending operation so the Dart futures
+     * complete at once instead of at their timeout, and reports DISCONNECTED. */
+    @SuppressLint("MissingPermission")
+    private fun teardownGatt(reason: String) {
+        val g = gatt ?: return
+        Log.d(TAG, "teardown ($reason): gatt=${g.hashCode()}")
+
+        // Clearing gatt first stops the busy-write retry loop and any use of
+        // the closed instance.
+        gatt = null
+        connectedDevice = null
         gattQueue.clear()
+        // Release the in-flight operation, so its queue slot does not linger
+        // until the 60 s safety timeout and then run alongside a new one.
+        gattCompletion?.done()
         gattCompletion = null
         currentNotifications.clear()
-        gatt!!.disconnect()
-        gatt!!.close()
-        result.success(true)
+        servicesAndCharacteristics.clear()
+        writeTimeoutJob?.cancel()
+        writeTimeoutJob = null
+        coroutine?.cancel()
+        coroutine = null
+        try { g.disconnect() } catch (_: Exception) {}
+        try { g.close() } catch (_: Exception) {}
+
+        Handler(Looper.getMainLooper()).post {
+            connectResult?.success(false)
+            connectResult = null
+            if (readCharacteristicResult != null) {
+                Log.d(TAG, "teardown: failing pending read")
+                readCharacteristicResult?.success(null)
+                readCharacteristicResult = null
+            }
+            if (writeCharacteristicResult != null) {
+                Log.d(TAG, "teardown: failing pending write")
+                writeCharacteristicResult?.success(WRITE_DISCONNECTED)
+                writeCharacteristicResult = null
+            }
+            setMtuResult?.success(null)
+            setMtuResult = null
+            channel.invokeMethod("onEvent", "DISCONNECTED")
+        }
     }
 
     @SuppressLint("MissingPermission")
@@ -1144,7 +1155,7 @@ class LayrzBlePlugin : FlutterPlugin, MethodCallHandler, ActivityAware,
         
         if (gatt == null) {
             Log.d(TAG, "No device connected")
-            result.success(null)
+            result.success(WRITE_DISCONNECTED)
             return
         }
 
@@ -1218,7 +1229,10 @@ class LayrzBlePlugin : FlutterPlugin, MethodCallHandler, ActivityAware,
                 val deadline = SystemClock.elapsedRealtime() + WRITE_BUSY_RETRY_MS
                 while (SystemClock.elapsedRealtime() < deadline) {
                     delay(2)
-                    if (gatt == null || writeCharacteristicResult !== result) return@launch
+                    if (gatt == null || writeCharacteristicResult !== result) {
+                        completion.done()
+                        return@launch
+                    }
                     if (submit()) {
                         startTimeout()
                         return@launch

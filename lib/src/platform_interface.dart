@@ -7,6 +7,13 @@ import 'package:plugin_platform_interface/plugin_platform_interface.dart';
 
 import 'method_channel.dart';
 
+/// [LayrzBlePlatform.writeCharacteristic] result: no answer within the timeout.
+const int bleWriteTimeout = -2;
+
+/// [LayrzBlePlatform.writeCharacteristic] result: no connection, or the link
+/// was lost before the write completed.
+const int bleWriteDisconnected = -3;
+
 abstract class LayrzBlePlatform extends PlatformInterface {
   LayrzBlePlatform() : super(token: _token);
 
@@ -122,7 +129,9 @@ abstract class LayrzBlePlatform extends PlatformInterface {
 
   /// [writeCharacteristic] sends a payload to a BLE characteristic.
   ///
-  /// The return value is `true` if the payload was sent successfully.
+  /// Returns 0 on success, otherwise an error code: the GATT status (e.g. 133)
+  /// from the device, [bleWriteTimeout], [bleWriteDisconnected], or -1 for any other
+  /// failure.
   Future<int> writeCharacteristic({
     /// [serviceUuid] is the UUID of the service.
     required String serviceUuid,

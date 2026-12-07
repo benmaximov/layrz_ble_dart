@@ -248,7 +248,7 @@ class LayrzBlePluginLinux extends LayrzBlePlatform {
   /// the link drops or [timeout] expires first.
   Future<bool> _waitServicesResolved(
     BlueZDevice device, {
-    Duration timeout = const Duration(seconds: 30),
+    Duration timeout = const Duration(seconds: 15),
   }) async {
     final sw = Stopwatch()..start();
     while (!device.servicesResolved) {
@@ -278,7 +278,14 @@ class LayrzBlePluginLinux extends LayrzBlePlatform {
       if (!device.paired) {
         // A device left trusted without a bond (lost or removed keys) cannot
         // be paired again until the trust is cleared.
-        if (device.trusted) await device.setTrusted(false);
+        // Best effort: a failure here must not prevent the pairing attempt.
+        if (device.trusted) {
+          try {
+            await device.setTrusted(false);
+          } catch (e) {
+            log("Error clearing trust for $macAddress: $e");
+          }
+        }
         try {
           await device.pair();
         } on BlueZAlreadyExistsException {
@@ -335,8 +342,14 @@ class LayrzBlePluginLinux extends LayrzBlePlatform {
 
     try {
       // Drop the trust first, so it cannot outlive the bond if the removal
-      // fails.
-      if (device.trusted) await device.setTrusted(false);
+      // fails. Best effort: removing the device clears the trust as well.
+      if (device.trusted) {
+        try {
+          await device.setTrusted(false);
+        } catch (e) {
+          log("Error clearing trust for $macAddress: $e");
+        }
+      }
       // Removing the device from BlueZ deletes its bonding keys.
       await adapter.removeDevice(device);
       _devices.remove(macAddress.toLowerCase());
@@ -403,12 +416,13 @@ class LayrzBlePluginLinux extends LayrzBlePlatform {
     Duration timeout = const Duration(seconds: 30),
     required bool withResponse,
   }) async {
-    if (_connectedDevice == null) {
+    final device = _connectedDevice;
+    if (device == null || !device.connected) {
       log("Not connected to any device");
-      return -1;
+      return bleWriteDisconnected;
     }
 
-    final service = _connectedDevice!.gattServices.firstWhereOrNull((element) {
+    final service = device.gattServices.firstWhereOrNull((element) {
       return element.uuid.toString().toLowerCase() == serviceUuid.toLowerCase();
     });
     if (service == null) {
@@ -438,11 +452,13 @@ class LayrzBlePluginLinux extends LayrzBlePlatform {
           )
           .timeout(timeout);
     } on TimeoutException {
+      // A write on a dropped link can hang until the timeout as well.
+      if (!device.connected) return bleWriteDisconnected;
       log("Write timed out: $characteristicUuid");
-      return -2;
+      return bleWriteTimeout;
     } catch (e) {
       log("Write failed: $e");
-      return -1;
+      return device.connected ? -1 : bleWriteDisconnected;
     }
     return 0;
   }
