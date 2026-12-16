@@ -841,28 +841,25 @@ class LayrzBlePlugin : FlutterPlugin, MethodCallHandler, ActivityAware,
     }
 
 
+    /* Read-only query: must not touch the connect state. It runs from the
+     * scan listener at any time, also while a connect is pending, and clearing
+     * connectResult there left that connect future unanswered for good. */
     private fun isBonded(call: MethodCall, result: Result) {
-        searchingMacAddress = call.arguments as String?
-        if (searchingMacAddress == null) {
-            Log.d(TAG, "No macAddress provided")
+        val mac = call.arguments as String?
+        if (mac == null) {
+            Log.d(TAG, "isBonded: no macAddress provided")
             result.success(false)
-            connectResult = null
             return
         }
 
-        if (!devices.containsKey(searchingMacAddress!!)) {
-            Log.d(TAG, "Device not found")
+        val dev = devices[mac]
+        if (dev == null) {
+            Log.d(TAG, "isBonded: device not found")
             result.success(false)
-            connectResult = null
             return
         }
 
-        val dev = devices[searchingMacAddress!!]!!
-
-        if (dev.getBondState() == BluetoothDevice.BOND_BONDED)
-            result.success(true)
-        else
-            result.success(false)
+        result.success(dev.getBondState() == BluetoothDevice.BOND_BONDED)
     }
 
     /* Connects to a BLE device */
